@@ -367,7 +367,6 @@ export class Thunderduck {
       };
 
       offset = page.offset + page.rows.length;
-      if (page.rows.length < limit) return; // short page: nothing left
     }
   }
 

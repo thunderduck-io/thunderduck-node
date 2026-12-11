@@ -312,6 +312,55 @@ test("a statement with no stored result yields no rows", async () => {
   }
 });
 
+test("iterate continues after the server clamps pageSize", async () => {
+  const all = Array.from({ length: 2500 }, (_, i) => [i]);
+  const resultRequests = [];
+  const api = await stub((request, reply) => {
+    if (request.path === "/queries") return reply(201, job());
+    if (request.path === `/executions/${job().id}`) {
+      return reply(200, execution({ result_row_count: all.length }));
+    }
+    if (request.path.startsWith(`/executions/${job().id}/result?`)) {
+      const url = new URL(request.path, "http://stub");
+      const offset = Number(url.searchParams.get("offset"));
+      const requestedLimit = Number(url.searchParams.get("limit"));
+      const limit = Math.min(requestedLimit, 1000);
+      const rows = all.slice(offset, offset + limit);
+      resultRequests.push({ limit: requestedLimit, offset });
+      return reply(200, {
+        execution_uuid: job().id,
+        columns: ["n"],
+        column_types: ["INTEGER"],
+        rows,
+        row_count: rows.length,
+        total: all.length,
+        limit,
+        offset,
+      });
+    }
+    reply(500, { detail: `unexpected ${request.method} ${request.path}` });
+  });
+
+  try {
+    const td = new Thunderduck({ baseUrl: api.baseUrl, token: "tok" });
+    const batches = [];
+    for await (const batch of td.iterate("select * from many", { pageSize: 10_000 })) {
+      batches.push(batch);
+    }
+    const rows = batches.flatMap((batch) => batch.rows);
+    assert.equal(rows.length, all.length);
+    assert.deepEqual(rows, all);
+    assert.deepEqual(batches.map((batch) => batch.offset), [0, 1000, 2000]);
+    assert.deepEqual(resultRequests, [
+      { limit: 10_000, offset: 0 },
+      { limit: 10_000, offset: 1000 },
+      { limit: 10_000, offset: 2000 },
+    ]);
+  } finally {
+    await api.close();
+  }
+});
+
 test("iterate stops at maxRows", async () => {
   const api = await stub((request, reply) => {
     if (request.path === "/queries") return reply(201, job());
